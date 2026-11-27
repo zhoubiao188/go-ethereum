@@ -20,6 +20,8 @@ import (
 	"os"
 	"reflect"
 	"testing"
+
+	"github.com/dop251/goja"
 )
 
 func TestCompleteKeywords(t *testing.T) {
@@ -93,6 +95,52 @@ func TestCompleteKeywords(t *testing.T) {
 			cs := re.CompleteKeywords(test.input)
 			if !reflect.DeepEqual(cs, test.want) {
 				t.Errorf("wrong completions for %q\ngot  %v\nwant %v", test.input, cs, test.want)
+			}
+		})
+	}
+}
+
+// TestCompleteKeywordsThrowingUserCode checks that completion survives user
+// code that throws while the property path is resolved or the keys of the
+// target are listed. Completion is best effort, so the failed step just yields
+// no suggestions.
+func TestCompleteKeywordsThrowingUserCode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		setup string
+		line  string
+	}{
+		{
+			name:  "getter on the path",
+			setup: `var o = {}; Object.defineProperty(o, "x", {get: function() { throw new Error("boom") }})`,
+			line:  "o.x.y",
+		},
+		{
+			name:  "getter below a property",
+			setup: `var o = {a: {}}; Object.defineProperty(o.a, "b", {get: function() { throw new Error("boom") }})`,
+			line:  "o.a.b.c",
+		},
+		{
+			name:  "proxy ownKeys trap",
+			setup: `var p = new Proxy({a: 1}, {ownKeys: function() { throw new Error("boom") }})`,
+			line:  "p.",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			vm := goja.New()
+			if _, err := vm.RunString(test.setup); err != nil {
+				t.Fatalf("setup failed: %v", err)
+			}
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("completion of %q panicked: %v", test.line, r)
+				}
+			}()
+			if got := getCompletions(vm, test.line); len(got) != 0 {
+				t.Errorf("unexpected completions for %q: %v", test.line, got)
 			}
 		})
 	}

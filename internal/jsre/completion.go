@@ -50,7 +50,10 @@ func getCompletions(vm *goja.Runtime, line string) (results []string) {
 		if numerical.MatchString(parts[i]) {
 			return nil
 		}
-		v := obj.Get(parts[i])
+		// Resolving the property evaluates user code (getters, proxy traps),
+		// which may throw. Completion is best effort: a failure only means
+		// there is nothing to suggest.
+		v := SafeGet(obj, parts[i])
 		if v == nil || goja.IsNull(v) || goja.IsUndefined(v) {
 			return nil // No object was found
 		}
@@ -61,7 +64,7 @@ func getCompletions(vm *goja.Runtime, line string) (results []string) {
 	// Example: if line = "x.y.z" and "x.y" exists and has keys "zebu", "zebra"
 	// and "platypus", then "x.y.zebu" and "x.y.zebra" will be added to results.
 	prefix := parts[len(parts)-1]
-	iterOwnAndConstructorKeys(vm, obj, func(k string) {
+	for _, k := range ownKeys(vm, obj) {
 		if strings.HasPrefix(k, prefix) {
 			if len(parts) == 1 {
 				results = append(results, k)
@@ -69,7 +72,7 @@ func getCompletions(vm *goja.Runtime, line string) (results []string) {
 				results = append(results, strings.Join(parts[:len(parts)-1], ".")+"."+k)
 			}
 		}
-	})
+	}
 
 	// Append opening parenthesis (for functions) or dot (for objects)
 	// if the line itself is the only completion.
@@ -90,4 +93,20 @@ func getCompletions(vm *goja.Runtime, line string) (results []string) {
 
 	sort.Strings(results)
 	return results
+}
+
+// ownKeys returns the property names of obj, or nil if listing them fails.
+// Enumeration runs user code (proxy traps) and the helper globals it relies
+// on, both of which may throw. Completion is best effort, so a failure just
+// yields no suggestions.
+func ownKeys(vm *goja.Runtime, obj *goja.Object) (keys []string) {
+	defer func() {
+		if recover() != nil {
+			keys = nil
+		}
+	}()
+	iterOwnAndConstructorKeys(vm, obj, func(k string) {
+		keys = append(keys, k)
+	})
+	return keys
 }
